@@ -46,6 +46,10 @@
 
 - **`index.html`／`game.html`／`js/*.js` 裡會碰 DOM 的檔案**：沒有模組系統（`export`/`import`），函式直接掛在頁面全域作用域，市面上標準測試框架抓不到單一函式來測。要幫這幾個檔案補測試，需要先決定要不要導入瀏覽器層級的測試工具（例如 Playwright，真的開瀏覽器跑腳本），這是一個比較大、還沒做的獨立決定，不要自己假設可以套用 `functions/`／`js/` 純函式模組那套 `node:test` 的做法。目前驗證方式維持手動：改完用瀏覽器實測（`console` 手動呼叫、注入 mock 盤面/mock 牌組資料、DOM 幾何量測），這個習慣不算「沒有測試」，只是沒有存成可重跑的腳本。
 
+- **例外：牌組雲端同步的「上傳還是下載」判斷有可重跑的自動化測試**（2026-12 修「舊裝置資料蓋掉新資料」時加的）：
+  - 純判斷邏輯抽在 `js/cloud-sync-core.js`（不碰 DOM／Firebase）：`js/cloud-sync-core.test.js`，跟其他 `js/` 純模組一起 `cd js && npm test`。
+  - 整條 `autoReconcile` 的跨裝置情境（兩台裝置各自的 localStorage＋記憶體版假 Firestore，CDN 的 Firebase SDK 由 `tests/helpers/fake-firebase-hooks.mjs` 換掉，沒有任何真實讀寫）：`tests/cloud-sync-reconcile.test.js`。改同步規則前先在這裡加情境。
+  - `index.html` 端的接線（分頁間更新、回到前景同步、同步途中修改）仍是手動驗證：用假的 `window.hvCloudSync` 物件，不要用登入真帳號的瀏覽器測。
 - **例外：game.html 的對戰同步（再開一場／換牌組，見 [ADR 0008](docs/game/docs/adr/0008-per-match-node-rematch.md)）有可重跑的自動化測試**，放在根目錄 `tests/`（跟 `tests/game_drop.test.js` 同一套 `node:test`，不加第三方依賴）：
   - 純邏輯 `js/game-rematch.js`（傳統腳本，game.html 以 `<script src>` 載入，測試以 `new Function` 載入同一份原始碼）：`tests/rematch-core.test.js`。
   - Firebase 模擬本身的行為：`tests/mock-rtdb.test.js`（客戶端 `tests/helpers/mock-rtdb-client.js`、伺服器 `tests/helpers/mock-rtdb-hub.js`；沒有任何真實寫入）。
