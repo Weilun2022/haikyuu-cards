@@ -19,6 +19,7 @@ const tick = (ms = 1000) => { now += ms; };
 
 // ── 假 Firestore ──
 const cloudStore = new Map(); // path -> data
+let duringFetch = null;       // 測試用：在「等雲端回應」的當下插入動作
 const ref = (...segs) => ({ path: segs.join('/'), id: segs[segs.length - 1] });
 const write = (r, data, opts) => {
   const prev = opts && opts.merge ? (cloudStore.get(r.path) || {}) : {};
@@ -38,7 +39,7 @@ globalThis.__hvFakeFirebase = {
   collection: (db, ...segs) => ref(...segs),
   doc: (db, ...segs) => ref(...segs),
   getDoc: async r => snapOf(r),
-  getDocs: async col => ({
+  getDocs: async col => (duringFetch && duringFetch(), {
     docs: [...cloudStore.keys()]
       .filter(p => p.startsWith(col.path + '/') && !p.slice(col.path.length + 1).includes('/'))
       .map(p => ({ id: p.slice(col.path.length + 1), data: () => clone(cloudStore.get(p)) }))
@@ -112,7 +113,7 @@ test.before(async () => {
   await import(pathToFileURL(src).href);
   sync = globalThis.window.hvCloudSync;
 });
-test.beforeEach(() => { cloudStore.clear(); tick(); });
+test.beforeEach(() => { cloudStore.clear(); duringFetch = null; tick(); });
 
 // 兩台裝置都同步好同一副牌組的起點
 async function twoSyncedDevices() {
@@ -242,4 +243,32 @@ test('同步時只對齊真的下載的牌組：等著上傳的另一副不會�
   tick();
   await phone.sync();
   assert.equal(total(phone.deck('d1')), 3);
+});
+
+test('同步等雲端回應時使用者清空了牌組：清空保護的紀錄不會被這一輪同步沖掉，自動同步不上傳空牌組', async () => {
+  const { pc } = await twoSyncedDevices();
+  duringFetch = () => {
+    duringFetch = null;
+    pc.deck('d1').cards = [];
+    sync.markDirty(UID, 'd1');
+    sync.markRisky(UID, 'd1');
+  };
+  await pc.sync();
+  tick();
+  await pc.sync(); // 之後的自動同步
+  assert.equal(total(cloudDeck('d1').deck), 5, '沒有手動確認前，雲端不該被清空');
+  await pc.sync({ pushDeletes: true });
+  assert.equal(total(cloudDeck('d1').deck), 0, '手動同步才確認清空');
+});
+
+test('另一台刪除的牌組：這台有修改紀錄但內容沒變（只是被重排時連帶記到）→ 跟著刪除', async () => {
+  const { pc, phone } = await twoSyncedDevices();
+  phone.use();
+  sync.queuePendingDelete(UID, 'd1');
+  phone.decks = [];
+  await phone.sync({ pushDeletes: true });
+  tick();
+  pc.edit('d1', reorder);
+  await pc.sync();
+  assert.equal(pc.deck('d1'), undefined);
 });

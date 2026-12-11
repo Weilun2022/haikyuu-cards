@@ -228,12 +228,16 @@ async function autoReconcile(uid, localDecks, localColors, { pushDeletes = false
   _notifyStatus();
 
   try {
-    const state = loadSyncState(uid);
     const cloud = await fetchCloudState(uid);
     const localMap = new Map(localDecks.map(d => [d.id, d]));
 
     const localHashes = {};
     for (const d of localDecks) localHashes[d.id] = await contentHashOf(d, localColors[d.id] ?? null);
+
+    // 同步狀態要等上面的 await 都結束才讀：等雲端回應時使用者可能剛清空或刪了牌組，
+    // 太早讀會看不到那筆「先別上傳」的紀錄，空牌組就跟著這一輪傳上去了
+    const state = loadSyncState(uid);
+    const stateAtStart = JSON.parse(JSON.stringify(state));
 
     const allIds = new Set([
       ...localMap.keys(),
@@ -315,7 +319,7 @@ async function autoReconcile(uid, localDecks, localColors, { pushDeletes = false
         continue;
       }
 
-      // 5. 兩邊都有資料：上傳還是下載交給 decideBothPresent（純函式，有測試）。
+      // 5. 兩邊都有資料：上傳還是下載交給 decideBothPresent。
       //    沒有修改時間紀錄就不能主張本機比較新——新裝置、舊版 baseline、另一個分頁留下的舊畫面
       //    都屬於這種，一律信任雲端。兩邊都確實改過才比時間（last-write-wins），整份覆蓋、不合併。
       const decision = decideBothPresent({
@@ -333,7 +337,6 @@ async function autoReconcile(uid, localDecks, localColors, { pushDeletes = false
         toUploadIds.push(id);
         continue;
       }
-      // download
       if (decision.lww) {
         if (pendingRisky && !pushDeletes) continue; // 清空過還沒手動確認，先擱置，連覆蓋都先不做
         if (pendingRisky) delete state.pendingRisky[id];
@@ -406,6 +409,16 @@ async function autoReconcile(uid, localDecks, localColors, { pushDeletes = false
       await batch.commit();
     }
 
+    // 同步要等雲端回應，這段時間使用者可能又改了、清空了或刪了牌組：那些紀錄寫在 localStorage，
+    // 不在這裡一開始讀進來的 state 裡，直接存回去會把它們沖掉（清空/刪除的保護會跟著失效）。
+    const latest = loadSyncState(uid);
+    for (const key of ['dirty', 'pendingRisky', 'pendingDeletes']) {
+      for (const [id, v] of Object.entries(latest[key])) {
+        if (v === stateAtStart[key][id]) continue;
+        state[key][id] = v;
+        if (key === 'pendingDeletes') { delete state.dirty[id]; delete state.baseline[id]; }
+      }
+    }
     saveSyncState(uid, state);
     _recomputePending(uid);
     return {

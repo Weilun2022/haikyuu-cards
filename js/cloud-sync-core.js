@@ -58,8 +58,9 @@ export function decideBothPresent({ localHash, cloudHash, baseline, dirtyTs, clo
 // 雲端已刪除（tombstone）而本機還有這副牌組：本機有沒有改過？
 // 改過 → 保留本機並重新上傳；沒改過 → 套用刪除。
 export function localChangedVsTombstone({ localHash, baseline, dirtyTs }) {
-  if (typeof dirtyTs === 'number') return true;
+  // 有可比對的 baseline 就只看內容：修改紀錄可能是改了又改回來留下的
   if (baseline.kind === 'v2') return localHash !== baseline.hash;
+  if (typeof dirtyTs === 'number') return true;
   // 舊版 baseline 且沒有修改紀錄：當成沒改過，不然升級後第一次同步會把別台刪掉的牌組全部復活
   return baseline.kind === 'none';
 }

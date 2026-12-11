@@ -40,7 +40,7 @@
   - **會碰網路的函式**（例如 `cardLookup.js` 的 `loadCards()` 會 `fetch` 一個外部網址）：用 `node:test` 內建的 `mock.method(globalThis, 'fetch', ...)` 把全域 `fetch` 換成回傳假資料的版本，測試不能依賴真實網路——外部網站變慢或掛掉不該讓測試跟著變紅。參考 `functions/lib/cardLookup.test.js` 的寫法。
   - 現有測試：`functions/lib/cardLookup.test.js`（日文卡名模糊比對）。
 
-- **`js/` 底下刻意設計成不碰 DOM／瀏覽器 API 的純函式模組**（例如 `school-popularity.js`／`card-name-suggest.js`）：跟 `functions/` 一樣用 `node:test`，測試檔同資料夾、命名 `<被測檔案>.test.js`。`js/package.json`（`{"type": "module"}`）只是讓 Node 的 ESM 判定在這層停下來，本身不裝任何 npm 依賴，`js/` 底下不會有 `node_modules/`。理由跟例外範圍見 [docs/adr/0005](docs/adr/0005-node-test-for-js-pure-modules.md)——只有「刻意不碰 DOM」的模組適用，`cloud-sync.js`／`deck-scan.js` 這類會碰 DOM/瀏覽器 API 的 `js/*.js` 不受影響，繼續維持下面這條的手動測試慣例。
+- **`js/` 底下刻意設計成不碰 DOM／瀏覽器 API 的純函式模組**（例如 `school-popularity.js`／`card-name-suggest.js`）：跟 `functions/` 一樣用 `node:test`，測試檔同資料夾、命名 `<被測檔案>.test.js`。`js/package.json`（`{"type": "module"}`）只是讓 Node 的 ESM 判定在這層停下來，本身不裝任何 npm 依賴，`js/` 底下不會有 `node_modules/`。理由跟例外範圍見 [docs/adr/0005](docs/adr/0005-node-test-for-js-pure-modules.md)——只有「刻意不碰 DOM」的模組適用，`cloud-sync.js`／`deck-scan.js` 這類會碰 DOM/瀏覽器 API 的 `js/*.js` 不受影響，繼續維持下面這條的手動測試慣例（`cloud-sync.js` 的同步判斷另有下述例外）。
   - 執行：`cd js && npm test`。
   - 現有測試：`js/school-popularity.test.js`（`computeTopSchools` 熱門學校排行）。
 

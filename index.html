@@ -2373,6 +2373,9 @@ function init() {
 
   loadDecks();
   loadColorState();
+  // 從這裡開始的牌組變動才算使用者的修改（見 hvOnLocalChange 未登入時的紀錄）
+  hvSnapshotDeckState();
+  window._hvSnapshotReady = true;
   loadFavorites();
   migrateFavoritesFromQuickDeckIfNeeded();
   buildFilters();
@@ -3369,7 +3372,12 @@ function saveColorState() { const raw = JSON.stringify(deckColorState); localSto
 // 要刪雲端；只有明確按刪除鈕才會同步刪除。詳見 cloud-sync.js 檔頭註解。
 // ══════════════════════════════════════════════════════
 
-function hvDeckSig(d) { return JSON.stringify(d) + '|' + JSON.stringify(deckColorState[d.id] || null); }
+// 卡片順序不算修改：開牌組面板就會依排序選單在記憶體裡重排，那不是使用者改了牌組
+// （同 js/cloud-sync-core.js 的 canonicalContent）。
+function hvDeckSig(d) {
+  const cards = Array.isArray(d.cards) ? d.cards.map(c => JSON.stringify(c)).sort() : [];
+  return JSON.stringify({ ...d, cards }) + '|' + JSON.stringify(deckColorState[d.id] || null);
+}
 function hvSnapshotDeckState() {
   _hvDeckSnapshot = {};
   decks.forEach(d => { _hvDeckSnapshot[d.id] = hvDeckSig(d); });
@@ -3382,9 +3390,13 @@ function hvLoadAnonDirty() {
   try { const o = JSON.parse(localStorage.getItem(HV_ANON_DIRTY_KEY) || '{}'); return o && typeof o === 'object' ? o : {}; }
   catch { return {}; }
 }
+function hvSaveAnonDirty(anon) {
+  if (anon) localStorage.setItem(HV_ANON_DIRTY_KEY, JSON.stringify(anon));
+  else localStorage.removeItem(HV_ANON_DIRTY_KEY);
+}
 function hvFlushAnonDirty(user) {
   const anon = hvLoadAnonDirty();
-  localStorage.removeItem(HV_ANON_DIRTY_KEY);
+  hvSaveAnonDirty(null);
   Object.entries(anon).forEach(([id, ts]) => {
     if (typeof ts === 'number' && decks.some(d => d.id === id)) window.hvCloudSync.markDirty(user.uid, id, ts);
   });
@@ -3413,12 +3425,12 @@ function hvOnLocalChange() {
     const anon = hvLoadAnonDirty();
     const now = Date.now();
     let touched = false;
-    // 只在 hvInitCloudSync 拍過第一張快照之後才記：開頁時 loadDecks 自動補建「快速查詢」空牌組
+    // 只在 init() 載完牌組、拍過第一張快照之後才記：loadDecks 自動補建「快速查詢」空牌組
     // 也會走到這裡，那不是使用者的修改，記下去會讓新裝置的空牌組贏過雲端
     if (window._hvSnapshotReady) {
       decks.forEach(d => { if (_hvDeckSnapshot[d.id] !== hvDeckSig(d)) { anon[d.id] = now; touched = true; } });
     }
-    if (touched) localStorage.setItem(HV_ANON_DIRTY_KEY, JSON.stringify(anon));
+    if (touched) hvSaveAnonDirty(anon);
     hvSnapshotDeckState();
     return;
   }
@@ -3487,9 +3499,7 @@ async function hvRunAutoSync(reason) {
     const { restoredFromLoss, lwwOverwriteCount, deletesPushed, pendingDeleteCount } = result;
     const editedDuringSync = id => {
       const cur = decks.find(d => d.id === id);
-      if (!cur || sigAtStart[id] === undefined || hvDeckSig(cur) === sigAtStart[id]) return false;
-      window.hvCloudSync.markDirty(user.uid, id); // 這一輪存回的同步狀態不含途中的修改紀錄，補記
-      return true;
+      return !!cur && sigAtStart[id] !== undefined && hvDeckSig(cur) !== sigAtStart[id];
     };
     const applyDownload = result.applyDownload.filter(d => !editedDuringSync(d.id));
     const applyRemoveLocal = result.applyRemoveLocal.filter(id => !editedDuringSync(id));
@@ -3627,7 +3637,6 @@ function hvCloseSyncMenu() {
 
 function hvInitCloudSync() {
   hvSnapshotDeckState();
-  window._hvSnapshotReady = true;
 
   document.getElementById('cloud-login-btn').addEventListener('click', async () => {
     try { await window.hvCloudSync.signInWithGoogle(); }
@@ -3658,6 +3667,7 @@ function hvInitCloudSync() {
         { label: '確定覆蓋', primary: true, danger: true, action: async () => {
           const user = window.hvCloudSync.currentUser; if (!user) return;
           try {
+            hvAdoptOtherTabChanges();
             await window.hvCloudSync.replaceCloudWithLocalDestructive(user.uid, decks, deckColorState);
             showToast('已用本機覆蓋雲端！');
             hvRenderCloudUI(window.hvCloudSync.getStatus());

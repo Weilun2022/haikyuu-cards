@@ -95,6 +95,9 @@ test('雲端已刪除：本機有修改紀錄 → 視為改過（保留本機）
   assert.equal(localChangedVsTombstone({ localHash: 'L', baseline: parseBaseline('legacy'), dirtyTs: 10 }), true);
   assert.equal(localChangedVsTombstone({ localHash: 'L', baseline: V2('B'), dirtyTs: undefined }), true);
 });
+test('雲端已刪除：有修改紀錄但內容其實等於 baseline → 沒改過（不復活）', () => {
+  assert.equal(localChangedVsTombstone({ localHash: 'B', baseline: V2('B'), dirtyTs: 10 }), false);
+});
 test('雲端已刪除：本機內容等於 baseline → 沒改過', () => {
   assert.equal(localChangedVsTombstone({ localHash: 'B', baseline: V2('B'), dirtyTs: undefined }), false);
 });
