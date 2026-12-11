@@ -40,12 +40,16 @@
   - **會碰網路的函式**（例如 `cardLookup.js` 的 `loadCards()` 會 `fetch` 一個外部網址）：用 `node:test` 內建的 `mock.method(globalThis, 'fetch', ...)` 把全域 `fetch` 換成回傳假資料的版本，測試不能依賴真實網路——外部網站變慢或掛掉不該讓測試跟著變紅。參考 `functions/lib/cardLookup.test.js` 的寫法。
   - 現有測試：`functions/lib/cardLookup.test.js`（日文卡名模糊比對）。
 
-- **`js/` 底下刻意設計成不碰 DOM／瀏覽器 API 的純函式模組**（例如 `school-popularity.js`／`card-name-suggest.js`）：跟 `functions/` 一樣用 `node:test`，測試檔同資料夾、命名 `<被測檔案>.test.js`。`js/package.json`（`{"type": "module"}`）只是讓 Node 的 ESM 判定在這層停下來，本身不裝任何 npm 依賴，`js/` 底下不會有 `node_modules/`。理由跟例外範圍見 [docs/adr/0005](docs/adr/0005-node-test-for-js-pure-modules.md)——只有「刻意不碰 DOM」的模組適用，`cloud-sync.js`／`deck-scan.js` 這類會碰 DOM/瀏覽器 API 的 `js/*.js` 不受影響，繼續維持下面這條的手動測試慣例。
+- **`js/` 底下刻意設計成不碰 DOM／瀏覽器 API 的純函式模組**（例如 `school-popularity.js`／`card-name-suggest.js`）：跟 `functions/` 一樣用 `node:test`，測試檔同資料夾、命名 `<被測檔案>.test.js`。`js/package.json`（`{"type": "module"}`）只是讓 Node 的 ESM 判定在這層停下來，本身不裝任何 npm 依賴，`js/` 底下不會有 `node_modules/`。理由跟例外範圍見 [docs/adr/0005](docs/adr/0005-node-test-for-js-pure-modules.md)——只有「刻意不碰 DOM」的模組適用，`cloud-sync.js`／`deck-scan.js` 這類會碰 DOM/瀏覽器 API 的 `js/*.js` 不受影響，繼續維持下面這條的手動測試慣例（`cloud-sync.js` 的同步判斷另有下述例外）。
   - 執行：`cd js && npm test`。
   - 現有測試：`js/school-popularity.test.js`（`computeTopSchools` 熱門學校排行）。
 
 - **`index.html`／`game.html`／`js/*.js` 裡會碰 DOM 的檔案**：沒有模組系統（`export`/`import`），函式直接掛在頁面全域作用域，市面上標準測試框架抓不到單一函式來測。要幫這幾個檔案補測試，需要先決定要不要導入瀏覽器層級的測試工具（例如 Playwright，真的開瀏覽器跑腳本），這是一個比較大、還沒做的獨立決定，不要自己假設可以套用 `functions/`／`js/` 純函式模組那套 `node:test` 的做法。目前驗證方式維持手動：改完用瀏覽器實測（`console` 手動呼叫、注入 mock 盤面/mock 牌組資料、DOM 幾何量測），這個習慣不算「沒有測試」，只是沒有存成可重跑的腳本。
 
+- **例外：牌組雲端同步的「上傳還是下載」判斷有可重跑的自動化測試**（2026-12 修「舊裝置資料蓋掉新資料」時加的）：
+  - 純判斷邏輯抽在 `js/cloud-sync-core.js`（不碰 DOM／Firebase）：`js/cloud-sync-core.test.js`，跟其他 `js/` 純模組一起 `cd js && npm test`。
+  - 整條 `autoReconcile` 的跨裝置情境（兩台裝置各自的 localStorage＋記憶體版假 Firestore，CDN 的 Firebase SDK 由 `tests/helpers/fake-firebase-hooks.mjs` 換掉，沒有任何真實讀寫）：`tests/cloud-sync-reconcile.test.js`。改同步規則前先在這裡加情境。
+  - `index.html` 端的接線（分頁間更新、回到前景同步、同步途中修改）仍是手動驗證：用假的 `window.hvCloudSync` 物件，不要用登入真帳號的瀏覽器測。
 - **例外：game.html 的對戰同步（再開一場／換牌組，見 [ADR 0008](docs/game/docs/adr/0008-per-match-node-rematch.md)）有可重跑的自動化測試**，放在根目錄 `tests/`（跟 `tests/game_drop.test.js` 同一套 `node:test`，不加第三方依賴）：
   - 純邏輯 `js/game-rematch.js`（傳統腳本，game.html 以 `<script src>` 載入，測試以 `new Function` 載入同一份原始碼）：`tests/rematch-core.test.js`。
   - Firebase 模擬本身的行為：`tests/mock-rtdb.test.js`（客戶端 `tests/helpers/mock-rtdb-client.js`、伺服器 `tests/helpers/mock-rtdb-hub.js`；沒有任何真實寫入）。

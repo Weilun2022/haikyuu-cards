@@ -2373,6 +2373,9 @@ function init() {
 
   loadDecks();
   loadColorState();
+  // 從這裡開始的牌組變動才算使用者的修改（見 hvOnLocalChange 未登入時的紀錄）
+  hvSnapshotDeckState();
+  window._hvSnapshotReady = true;
   loadFavorites();
   migrateFavoritesFromQuickDeckIfNeeded();
   buildFilters();
@@ -3311,7 +3314,7 @@ if (typeof CARDS_DATA !== 'undefined') {
 
 // ── Persistence ────────────────────────────────────────
 function loadDecks() {
-  try { const r = localStorage.getItem(DECK_LS_KEY); decks = r ? JSON.parse(r) : []; if (!Array.isArray(decks)) decks = []; } catch { decks = []; }
+  try { const r = localStorage.getItem(DECK_LS_KEY); window._hvDeckRaw = r; decks = r ? JSON.parse(r) : []; if (!Array.isArray(decks)) decks = []; } catch { decks = []; }
   // 確保每個牌組都有 owned 欄位（舊資料遷移）
   decks.forEach(d => {
     if (!d.owned) d.owned = {};
@@ -3351,14 +3354,17 @@ function loadDecks() {
   // 預設切到快速查詢
   currentDeckId = QUICK_DECK_ID;
 }
-function saveDecks() { localStorage.setItem(DECK_LS_KEY, JSON.stringify(decks)); hvOnLocalChange(); }
+// window._hvDeckRaw／_hvColorRaw：這個分頁最後一次讀或寫 localStorage 時的原始字串，
+// 用來發現「別的分頁改過牌組」（見 hvAdoptOtherTabChanges）。掛在 window 而不是 let，
+// 因為 init() 很早就會呼叫到這裡，let 會踩到 TDZ。
+function saveDecks() { const raw = JSON.stringify(decks); localStorage.setItem(DECK_LS_KEY, raw); window._hvDeckRaw = raw; hvOnLocalChange(); }
 
 // ── Color State Persistence ─────────────────────────────────────────────
 function loadColorState() {
-  try { const r = localStorage.getItem(COLOR_LS_KEY); deckColorState = r ? JSON.parse(r) : {}; }
+  try { const r = localStorage.getItem(COLOR_LS_KEY); window._hvColorRaw = r; deckColorState = r ? JSON.parse(r) : {}; }
   catch { deckColorState = {}; }
 }
-function saveColorState() { localStorage.setItem(COLOR_LS_KEY, JSON.stringify(deckColorState)); hvOnLocalChange(); }
+function saveColorState() { const raw = JSON.stringify(deckColorState); localStorage.setItem(COLOR_LS_KEY, raw); window._hvColorRaw = raw; hvOnLocalChange(); }
 
 // ══════════════════════════════════════════════════════
 // CLOUD SYNC v2（自動同步，見 js/cloud-sync.js）
@@ -3366,16 +3372,68 @@ function saveColorState() { localStorage.setItem(COLOR_LS_KEY, JSON.stringify(de
 // 要刪雲端；只有明確按刪除鈕才會同步刪除。詳見 cloud-sync.js 檔頭註解。
 // ══════════════════════════════════════════════════════
 
-function hvDeckSig(d) { return JSON.stringify(d) + '|' + JSON.stringify(deckColorState[d.id] || null); }
+// 卡片順序不算修改：開牌組面板就會依排序選單在記憶體裡重排，那不是使用者改了牌組
+// （同 js/cloud-sync-core.js 的 canonicalContent）。
+function hvDeckSig(d) {
+  const cards = Array.isArray(d.cards) ? d.cards.map(c => JSON.stringify(c)).sort() : [];
+  return JSON.stringify({ ...d, cards }) + '|' + JSON.stringify(deckColorState[d.id] || null);
+}
 function hvSnapshotDeckState() {
   _hvDeckSnapshot = {};
   decks.forEach(d => { _hvDeckSnapshot[d.id] = hvDeckSig(d); });
 }
 
+// 還沒登入（或登入狀態還在載入）時改的牌組：先把修改時間記在本機，登入後補登成 dirty。
+// 沒有這份紀錄的話，同步時無法證明「本機真的改過、而且是什麼時候改的」，雲端有新版就會直接蓋過來。
+const HV_ANON_DIRTY_KEY = 'hv_cloud_anon_dirty';
+function hvLoadAnonDirty() {
+  try { const o = JSON.parse(localStorage.getItem(HV_ANON_DIRTY_KEY) || '{}'); return o && typeof o === 'object' ? o : {}; }
+  catch { return {}; }
+}
+function hvSaveAnonDirty(anon) {
+  if (anon) localStorage.setItem(HV_ANON_DIRTY_KEY, JSON.stringify(anon));
+  else localStorage.removeItem(HV_ANON_DIRTY_KEY);
+}
+function hvFlushAnonDirty(user) {
+  const anon = hvLoadAnonDirty();
+  hvSaveAnonDirty(null);
+  Object.entries(anon).forEach(([id, ts]) => {
+    if (typeof ts === 'number' && decks.some(d => d.id === id)) window.hvCloudSync.markDirty(user.uid, id, ts);
+  });
+}
+
+// 別的分頁（或同一台的另一個視窗）改過牌組時，這個分頁記憶體裡的牌組就過期了。
+// 過期的牌組不能拿去同步——會被當成「本機改過」而把舊內容傳上雲端——所以同步前、
+// 以及收到 storage 事件時，先把 localStorage 的最新內容讀回來。
+// 每次修改都會同步寫 localStorage，所以這裡覆蓋記憶體不會弄丟這個分頁自己的修改。
+function hvAdoptOtherTabChanges() {
+  if (localStorage.getItem(DECK_LS_KEY) === window._hvDeckRaw &&
+      localStorage.getItem(COLOR_LS_KEY) === window._hvColorRaw) return false;
+  const keepId = currentDeckId;
+  _hvApplyingRemote = true; // loadDecks 可能呼叫 saveDecks，不能把別的分頁的修改記成這裡的 dirty
+  try { loadDecks(); loadColorState(); } finally { _hvApplyingRemote = false; }
+  if (decks.some(d => d.id === keepId)) currentDeckId = keepId;
+  hvSnapshotDeckState();
+  renderDeckChange({ deckListChanged: true, deckContentChanged: true });
+  return true;
+}
+
 function hvOnLocalChange() {
   if (_hvApplyingRemote) return;
   const user = window.hvCloudSync?.currentUser;
-  if (!user) { hvSnapshotDeckState(); return; }
+  if (!user) {
+    const anon = hvLoadAnonDirty();
+    const now = Date.now();
+    let touched = false;
+    // 只在 init() 載完牌組、拍過第一張快照之後才記：loadDecks 自動補建「快速查詢」空牌組
+    // 也會走到這裡，那不是使用者的修改，記下去會讓新裝置的空牌組贏過雲端
+    if (window._hvSnapshotReady) {
+      decks.forEach(d => { if (_hvDeckSnapshot[d.id] !== hvDeckSig(d)) { anon[d.id] = now; touched = true; } });
+    }
+    if (touched) hvSaveAnonDirty(anon);
+    hvSnapshotDeckState();
+    return;
+  }
   let changed = false;
   decks.forEach(d => {
     if (_hvDeckSnapshot[d.id] !== hvDeckSig(d)) {
@@ -3396,10 +3454,23 @@ function hvOnFavoritesChange() {
 let _hvSyncTimer = null;
 let _hvSyncRerunReason = null; // 上一輪同步跑到一半又有新請求進來時，記住原本的 reason（尤其是 'manual'，
                                 // 不能被沖淡成自動同步，不然使用者剛確認的刪除就推不上去了）
+let _hvSyncPendingReason = null; // 有排程中、還沒開始跑的同步時是它的 reason
 function hvScheduleAutoSync(reason, delay) {
   if (!window.hvCloudSync?.currentUser) return;
   clearTimeout(_hvSyncTimer);
-  _hvSyncTimer = setTimeout(() => hvRunAutoSync(reason), delay);
+  // 排程被新的請求取代時，manual 不能被沖掉（理由同 _hvSyncRerunReason）
+  if (_hvSyncPendingReason === 'manual') reason = 'manual';
+  _hvSyncPendingReason = reason;
+  _hvSyncTimer = setTimeout(() => { _hvSyncPendingReason = null; hvRunAutoSync(reason); }, delay);
+}
+// 頁面要被切到背景／關掉時：還在等 debounce 的同步立刻送出。
+// 手機改完牌組馬上切走是常態，等 3 秒的計時器在背景不會跑，改動就一直留在這台上傳不出去。
+function hvFlushPendingSync() {
+  if (!_hvSyncPendingReason) return;
+  const reason = _hvSyncPendingReason;
+  clearTimeout(_hvSyncTimer);
+  _hvSyncPendingReason = null;
+  hvRunAutoSync(reason);
 }
 
 function hvEnsureQuickDeck() {
@@ -3418,9 +3489,21 @@ async function hvRunAutoSync(reason) {
   }
   try {
     const pushDeletes = reason === 'manual';
+    hvAdoptOtherTabChanges();
+    // 同步要等雲端回應，這段時間使用者可能繼續改牌組：記下開始時每副牌組的樣子，
+    // 回來後已經被改過的牌組這一輪不套用雲端版本（否則剛改的內容會被蓋掉）
+    const sigAtStart = {};
+    decks.forEach(d => { sigAtStart[d.id] = hvDeckSig(d); });
     const result = await window.hvCloudSync.autoReconcile(user.uid, decks, deckColorState, { pushDeletes });
     if (!result) return;
-    const { applyDownload, applyRemoveLocal, restoredFromLoss, lwwOverwriteCount, deletesPushed, pendingDeleteCount } = result;
+    const { restoredFromLoss, lwwOverwriteCount, deletesPushed, pendingDeleteCount } = result;
+    const editedDuringSync = id => {
+      const cur = decks.find(d => d.id === id);
+      return !!cur && sigAtStart[id] !== undefined && hvDeckSig(cur) !== sigAtStart[id];
+    };
+    const applyDownload = result.applyDownload.filter(d => !editedDuringSync(d.id));
+    const applyRemoveLocal = result.applyRemoveLocal.filter(id => !editedDuringSync(id));
+    const appliedIds = [...applyDownload.map(d => d.id), ...applyRemoveLocal];
     let localTouched = false;
 
     // 先記住這次同步有沒有動到「使用者目前正在看的那副牌組」，
@@ -3458,7 +3541,7 @@ async function hvRunAutoSync(reason) {
       persistDeckChange({ colorsChanged: true });
       _hvApplyingRemote = false;
       hvSnapshotDeckState();
-      await window.hvCloudSync.commitLocalBaseline(user.uid, decks, deckColorState);
+      await window.hvCloudSync.commitLocalBaseline(user.uid, decks, deckColorState, appliedIds);
 
       // 牌組面板/牌牆比較重（renderGrid 會整個重建卡牌牆），只有在使用者目前正在看的
       // 牌組真的被這次同步動到時才重畫，避免背景同步到「別的」牌組時打斷使用者正在瀏覽的畫面；
@@ -3584,6 +3667,7 @@ function hvInitCloudSync() {
         { label: '確定覆蓋', primary: true, danger: true, action: async () => {
           const user = window.hvCloudSync.currentUser; if (!user) return;
           try {
+            hvAdoptOtherTabChanges();
             await window.hvCloudSync.replaceCloudWithLocalDestructive(user.uid, decks, deckColorState);
             showToast('已用本機覆蓋雲端！');
             hvRenderCloudUI(window.hvCloudSync.getStatus());
@@ -3625,18 +3709,31 @@ function hvInitCloudSync() {
 
   window.hvCloudSync.onStatusChange(hvRenderCloudUI);
   window.hvCloudSync.onAuthChange(user => {
-    if (user) hvScheduleAutoSync('auth', 0);
+    if (user) { hvFlushAnonDirty(user); hvScheduleAutoSync('auth', 0); }
   });
-  let _hvLastFocusSync = 0;
-  window.addEventListener('focus', () => {
+  // 回到這個頁面時同步一次，先拿到別台裝置的最新版再讓使用者動手。
+  // 只聽 focus 不夠：電腦從睡眠醒來、手機從別的 App 切回來、上一頁返回（bfcache）
+  // 常常不會觸發 focus，畫面就停在舊牌組上，接著隨手一改就把舊牌組當最新版傳上去。
+  let _hvLastReturnSync = 0;
+  const hvSyncOnReturn = () => {
     const now = Date.now();
-    if (now - _hvLastFocusSync < 30000) return;
-    _hvLastFocusSync = now;
+    if (now - _hvLastReturnSync < 10000) return;
+    _hvLastReturnSync = now;
     hvScheduleAutoSync('focus', 0);
+  };
+  window.addEventListener('focus', hvSyncOnReturn);
+  window.addEventListener('pageshow', hvSyncOnReturn);
+  window.addEventListener('pagehide', hvFlushPendingSync);
+  document.addEventListener('visibilitychange', () => {
+    if (document.visibilityState === 'visible') hvSyncOnReturn();
+    else hvFlushPendingSync();
+  });
+  window.addEventListener('storage', e => {
+    if (e.key === DECK_LS_KEY || e.key === COLOR_LS_KEY) hvAdoptOtherTabChanges();
   });
 
   hvRenderCloudUI(window.hvCloudSync.getStatus());
-  if (window.hvCloudSync.currentUser) hvScheduleAutoSync('init', 0);
+  if (window.hvCloudSync.currentUser) { hvFlushAnonDirty(window.hvCloudSync.currentUser); hvScheduleAutoSync('init', 0); }
 }
 
 if (window.hvCloudSync) {

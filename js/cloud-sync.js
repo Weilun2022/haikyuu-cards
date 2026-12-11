@@ -17,6 +17,7 @@
 // 對外介面掛在 window.hvCloudSync，讓 index.html 的傳統 <script> 可以直接呼叫。
 
 import { firebaseConfig } from './firebase-config.js';
+import { stableStringify, canonicalContent, parseBaseline, formatBaseline, decideBothPresent, localChangedVsTombstone } from './cloud-sync-core.js';
 import { initializeApp } from 'https://www.gstatic.com/firebasejs/10.12.4/firebase-app.js';
 import {
   getAuth,
@@ -69,29 +70,27 @@ function loadSyncState(uid) {
 function saveSyncState(uid, state) { localStorage.setItem(syncStateKey(uid), JSON.stringify(state)); }
 
 // ── 內容雜湊（判斷某副牌組本機/雲端是否真的不同）─────────────────────────
-function stableStringify(obj) {
-  if (obj === null || typeof obj !== 'object') return JSON.stringify(obj);
-  if (Array.isArray(obj)) return '[' + obj.map(stableStringify).join(',') + ']';
-  return '{' + Object.keys(obj).sort().map(k => JSON.stringify(k) + ':' + stableStringify(obj[k])).join(',') + '}';
-}
 async function sha256Hex(str) {
   const buf = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(str));
   return Array.from(new Uint8Array(buf)).map(b => b.toString(16).padStart(2, '0')).join('');
 }
+// 卡片順序不算內容（理由見 cloud-sync-core.js 的 canonicalContent）
 async function contentHashOf(deck, color) {
+  return sha256Hex(canonicalContent(deck, color));
+}
+// 寫進雲端文件 contentHash 欄位的仍是舊算法（卡片順序算在內）：還沒重新整理到新版的裝置
+// 會拿這個欄位跟自己用舊算法算的本機雜湊比，維持舊算法它們的行為才不會變。
+// 新版不讀這個欄位，一律從文件內容重算（見 fetchCloudState）。
+async function storedHashOf(deck, color) {
   return sha256Hex(stableStringify({ deck, color: color ?? null }));
 }
 
 // ── baseline（每副牌組上次成功同步時的整包內容 hash）─────────────────────
 // 只存整包 hash，用來判斷「這裡到底變了沒」。不再保留欄位級快照——雙邊都改的情況
 // 一律用 last-write-wins（比 clientUpdatedAt 時間戳）整份覆蓋，不做欄位級合併。
-// 相容舊格式：舊版本存過 { hash, snap } 物件，讀取時只取 hash 那一欄，snap 直接忽略。
+// 格式與舊版相容規則見 cloud-sync-core.js 的 parseBaseline／formatBaseline。
 function buildBaselineEntry(deck, color, hash) {
-  return hash;
-}
-function baselineHashOf(entry) {
-  if (entry == null) return undefined;
-  return typeof entry === 'object' ? entry.hash : entry;
+  return formatBaseline(hash);
 }
 
 // ── 狀態通知（登入狀態 / 同步中 / 有無待處理變更）─────────────────────────
@@ -112,10 +111,11 @@ function _recomputePending(uid) {
 
 // 本機牌組新增/修改時呼叫：記錄「這副牌組髒了、髒的時間點」，實際上傳交給 autoReconcile。
 // 時間戳是 last-write-wins 判斷「本機/雲端誰比較新」的依據，所以不能只存 boolean。
-function markDirty(uid, deckId) {
+// ts：實際修改的時間。登入前改的牌組由 index.html 先記下時間、登入後補登，這時不能用「現在」。
+function markDirty(uid, deckId, ts) {
   if (!uid) return;
   const s = loadSyncState(uid);
-  s.dirty[deckId] = Date.now();
+  s.dirty[deckId] = typeof ts === 'number' ? ts : Date.now();
   saveSyncState(uid, s);
   _hasPending = true;
   _notifyStatus();
@@ -173,11 +173,12 @@ async function fetchCloudState(uid) {
   const snap = await getDocs(decksCollection(uid));
   const active = {};
   const docs = {};
-  snap.docs.forEach(d => {
+  for (const d of snap.docs) {
     const data = d.data();
     docs[d.id] = { id: d.id, ...data };
-    if (!data.deleted) active[d.id] = data.contentHash;
-  });
+    // 不信任文件上的 contentHash 欄位（舊算法、順序敏感），一律從內容重算
+    if (!data.deleted) active[d.id] = await contentHashOf(data.deck, data.color ?? null);
+  }
   return { active, docs };
 }
 
@@ -227,12 +228,16 @@ async function autoReconcile(uid, localDecks, localColors, { pushDeletes = false
   _notifyStatus();
 
   try {
-    const state = loadSyncState(uid);
     const cloud = await fetchCloudState(uid);
     const localMap = new Map(localDecks.map(d => [d.id, d]));
 
     const localHashes = {};
     for (const d of localDecks) localHashes[d.id] = await contentHashOf(d, localColors[d.id] ?? null);
+
+    // 同步狀態要等上面的 await 都結束才讀：等雲端回應時使用者可能剛清空或刪了牌組，
+    // 太早讀會看不到那筆「先別上傳」的紀錄，空牌組就跟著這一輪傳上去了
+    const state = loadSyncState(uid);
+    const stateAtStart = JSON.parse(JSON.stringify(state));
 
     const allIds = new Set([
       ...localMap.keys(),
@@ -256,8 +261,8 @@ async function autoReconcile(uid, localDecks, localColors, { pushDeletes = false
     for (const id of allIds) {
       const hasLocal = localMap.has(id);
       const localHash = localHashes[id];
-      // baseline 只存整包 hash（相容舊版存過的 { hash, snap } 物件格式，只取 hash 那一欄）
-      const baseHash = baselineHashOf(state.baseline[id]);
+      const baseline = parseBaseline(state.baseline[id]);
+      const dirtyTs = typeof state.dirty[id] === 'number' ? state.dirty[id] : undefined;
       const cloudDoc = cloud.docs[id];
       const cloudDeleted = cloudDoc?.deleted === true;
       const cloudHash = cloudDeleted ? null : cloud.active[id];
@@ -286,7 +291,7 @@ async function autoReconcile(uid, localDecks, localColors, { pushDeletes = false
           if (isTombstoneOld(cloudDoc)) toHardDelete.push(id);
           continue;
         }
-        if (localHash === baseHash) {
+        if (!localChangedVsTombstone({ localHash, baseline, dirtyTs })) {
           // 本機沒改過這副牌，套用雲端的刪除
           applyRemoveLocal.push(id);
           if (isTombstoneOld(cloudDoc)) toHardDelete.push(id);
@@ -314,57 +319,31 @@ async function autoReconcile(uid, localDecks, localColors, { pushDeletes = false
         continue;
       }
 
-      // 5. 兩邊都有資料
-      if (localHash === cloudHash) {
+      // 5. 兩邊都有資料：上傳還是下載交給 decideBothPresent。
+      //    沒有修改時間紀錄就不能主張本機比較新——新裝置、舊版 baseline、另一個分頁留下的舊畫面
+      //    都屬於這種，一律信任雲端。兩邊都確實改過才比時間（last-write-wins），整份覆蓋、不合併。
+      const decision = decideBothPresent({
+        localHash, cloudHash, baseline, dirtyTs, cloudTs: cloudDoc.clientUpdatedAt || 0
+      });
+      if (decision.action === 'same') {
         state.baseline[id] = buildBaselineEntry(localMap.get(id), localColors[id] ?? null, localHash);
         delete state.dirty[id];
         continue;
       }
-
-      const localChanged = localHash !== baseHash;
-      const cloudChanged  = cloudHash !== baseHash;
-
-      // baseHash undefined 代表這台裝置從沒跟這副牌組同步成功過（最常見：換新裝置/瀏覽器，
-      // 但本機早就用固定 id 自動建立過「快速查詢」空牌組）。這種情況下不能把「沒有 baseline」
-      // 誤判成「本機剛剛才改過」，不然下面 LWW 比較時間會因為 state.dirty 也是空的而預設成
-      // 「現在」，永遠贏過雲端的實際修改時間，導致新裝置的空白/舊本機內容覆蓋掉雲端資料
-      // （含顏色標籤）。沒有 dirty 紀錄可證明本機真的改過時，一律信任雲端版本。
-      if (baseHash === undefined && typeof state.dirty[id] !== 'number') {
-        applyDownload.push({ id, deck: cloudDoc.deck, color: cloudDoc.color ?? null });
-        continue;
-      }
-
-      if (localChanged && !cloudChanged) {
+      if (decision.action === 'upload') {
         if (pendingRisky && !pushDeletes) continue; // 清空過還沒手動確認，先擱置，雲端不動
         if (pendingRisky) delete state.pendingRisky[id]; // pushDeletes=true：這就是使用者的確認動作
+        if (decision.lww) lwwOverwriteCount++;
         toUploadIds.push(id);
         continue;
       }
-      if (!localChanged && cloudChanged) {
-        applyDownload.push({ id, deck: cloudDoc.deck, color: cloudDoc.color ?? null });
-        continue;
-      }
-
-      // 兩邊都改了，且內容不同 → 不做欄位級合併、不建立衝突副本，單純比較「誰比較新」，
-      // 新的那份整個覆蓋掉舊的那份（last-write-wins）。
-      if (pendingRisky && !pushDeletes) continue; // 清空過還沒手動確認，先擱置，連覆蓋都先不做
-      if (pendingRisky) delete state.pendingRisky[id];
-
-      lwwOverwriteCount++;
-      // 本機端的「最後修改時間」記在 markDirty 寫入的 state.dirty[id]（epoch ms）；
-      // 理論上 localChanged 一定伴隨著 dirty 有紀錄，沒有的話（極端情況，例如舊資料升級）
-      // 保守地當成「剛剛才改」，避免誤判成很舊而被雲端默默蓋掉
-      const localTs = typeof state.dirty[id] === 'number' ? state.dirty[id] : Date.now();
-      const cloudTs = cloudDoc.clientUpdatedAt || 0;
-
-      if (localTs >= cloudTs) {
-        // 本機比較新：整份覆蓋雲端，雲端那份（不管改了什麼欄位）直接消失
-        toUploadIds.push(id);
-      } else {
-        // 雲端比較新：整份覆蓋本機，本機這次的修改直接消失，不保留、不提示
-        applyDownload.push({ id, deck: cloudDoc.deck, color: cloudDoc.color ?? null });
+      if (decision.lww) {
+        if (pendingRisky && !pushDeletes) continue; // 清空過還沒手動確認，先擱置，連覆蓋都先不做
+        if (pendingRisky) delete state.pendingRisky[id];
+        lwwOverwriteCount++;
         delete state.dirty[id];
       }
+      applyDownload.push({ id, deck: cloudDoc.deck, color: cloudDoc.color ?? null });
     }
 
     // ── 寫入雲端：新增/更新 ──
@@ -379,6 +358,7 @@ async function autoReconcile(uid, localDecks, localColors, { pushDeletes = false
         if (!deck) continue; // 理論上不會發生（toUploadIds 只會放本機有資料的 id）
         const color = localColors[id] ?? null;
         const hash = localHashes[id];
+        const storedHash = await storedHashOf(deck, color);
         const expectedRev = cloud.docs[id]?.rev ?? 0;
         const ref = doc(db, 'users', uid, 'decks', id);
         try {
@@ -387,7 +367,7 @@ async function autoReconcile(uid, localDecks, localColors, { pushDeletes = false
             const cur = snap.exists() ? snap.data() : null;
             const curRev = cur?.rev || 0;
             if (curRev !== expectedRev) throw new Error('HV_REV_MISMATCH');
-            tx.set(ref, deckDocPayload(uid, deck, color, hash, cur, curRev + 1));
+            tx.set(ref, deckDocPayload(uid, deck, color, storedHash, cur, curRev + 1));
           });
           state.baseline[id] = buildBaselineEntry(deck, color, hash);
           delete state.dirty[id];
@@ -429,6 +409,16 @@ async function autoReconcile(uid, localDecks, localColors, { pushDeletes = false
       await batch.commit();
     }
 
+    // 同步要等雲端回應，這段時間使用者可能又改了、清空了或刪了牌組：那些紀錄寫在 localStorage，
+    // 不在這裡一開始讀進來的 state 裡，直接存回去會把它們沖掉（清空/刪除的保護會跟著失效）。
+    const latest = loadSyncState(uid);
+    for (const key of ['dirty', 'pendingRisky', 'pendingDeletes']) {
+      for (const [id, v] of Object.entries(latest[key])) {
+        if (v === stateAtStart[key][id]) continue;
+        state[key][id] = v;
+        if (key === 'pendingDeletes') { delete state.dirty[id]; delete state.baseline[id]; }
+      }
+    }
     saveSyncState(uid, state);
     _recomputePending(uid);
     return {
@@ -443,11 +433,18 @@ async function autoReconcile(uid, localDecks, localColors, { pushDeletes = false
   }
 }
 
-// 同步完下載/移除本機牌組後，呼叫這個讓 baseline 對齊新狀態（避免下一輪又被當成本機變更上傳）
-function commitLocalBaseline(uid, decks, colors) {
+// 同步完下載/移除本機牌組後，呼叫這個讓 baseline 對齊新狀態（避免下一輪又被當成本機變更上傳）。
+// 只對齊 ids 列出的牌組（這次真的從雲端套用下來的）：其他牌組可能正等著上傳、或使用者在同步
+// 途中剛改過，把它們的 baseline 也改成本機現況，下一輪就會誤判成「本機沒改過」而被雲端蓋掉。
+function commitLocalBaseline(uid, decks, colors, ids) {
   return (async () => {
     const state = loadSyncState(uid);
+    const only = new Set(ids || []);
+    for (const id of Object.keys(state.baseline)) {
+      if (only.has(id) && !decks.some(d => d.id === id)) delete state.baseline[id];
+    }
     for (const d of decks) {
+      if (!only.has(d.id)) continue;
       const color = colors[d.id] ?? null;
       const hash = await contentHashOf(d, color);
       state.baseline[d.id] = buildBaselineEntry(d, color, hash);
@@ -544,7 +541,7 @@ async function replaceCloudWithLocalDestructive(uid, localDecks, localColors) {
     const color = localColors[deck.id] ?? null;
     const hash = await contentHashOf(deck, color);
     const existing = cloud.docs[deck.id];
-    batch.set(doc(db, 'users', uid, 'decks', deck.id), deckDocPayload(uid, deck, color, hash, existing));
+    batch.set(doc(db, 'users', uid, 'decks', deck.id), deckDocPayload(uid, deck, color, await storedHashOf(deck, color), existing));
     state.baseline[deck.id] = buildBaselineEntry(deck, color, hash);
     delete state.dirty[deck.id];
   }
@@ -577,7 +574,7 @@ async function downloadCloudToLocalDestructive(uid) {
     if (d.deleted) return;
     decks.push(d.deck);
     if (d.color != null) colors[d.id] = d.color;
-    state.baseline[d.id] = buildBaselineEntry(d.deck, d.color ?? null, d.contentHash);
+    state.baseline[d.id] = buildBaselineEntry(d.deck, d.color ?? null, cloud.active[d.id]);
   });
   state.dirty = {};
   state.pendingDeletes = {};
