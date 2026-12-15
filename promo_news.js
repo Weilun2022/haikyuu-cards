@@ -2,6 +2,15 @@
 const PROMO_NEWS = {
   items: [
     {
+      date: '2027-02-27',
+      title: 'HV-P05 ハイキュー!! バボカ!! BREAK ブースターパック 陸VS空',
+      desc: '',
+      link: 'https://www.takaratomy.co.jp/products/haikyuvobacabreak/product/HV-P05.html',
+      img: 'https://www.takaratomy.co.jp/products/haikyuvobacabreak/img/mv9/ttl.webp',
+      productCode: 'HV-P05',
+      productType: 'ブースターパック',
+    },
+    {
       date: '2026-10-24',
       title: 'HV-P04 ハイキュー!! バボカ!! BREAK ブースターパック 才能とセンス',
       desc: '',
