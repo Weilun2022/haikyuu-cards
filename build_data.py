@@ -1121,6 +1121,8 @@ MANUAL_OVERRIDES = {
     'HV-PR-102-P.webp': '出場此牌時，可將牌名從「日向・影山」改為「日向翔陽」或「影山飛雄」。（出場此牌時選擇的牌名至該回合結束為止有效。此牌在計算場地角色數量時計為1人）',
     'HV-PR-103-P.webp': '出場此牌時，可將牌名從「青根・二口」改為「青根高伸」或「二口堅治」。（出場此牌時選擇的牌名至該回合結束為止有效。此牌在計算場地角色數量時計為1人）',
     'HV-PR-104-P.webp': '出場此牌時，可將牌名從「及川・岩泉」改為「及川徹」或「岩泉一」。（出場此牌時選擇的牌名至該回合結束為止有效。此牌在計算場地角色數量時計為1人）',
+    # HV-PR-099 (P): 「3枚につき」規則鏈殘留假名；「さらに」照舊卡寫成「攻擊值再 +1」
+    'HV-PR-099-P.webp': '[=登場][=攻擊區]\n自己的角色全部是疑似ユース時，支付2 Guts後可發動。此角色的攻擊值 +1，可使用以下二項。\n▶ 自己的Event區中每有3張牌，攻擊值再 +1。\n▶ 對手下回合中，自己的進攻值不能被降低',
     # HV-PR-001/002 (P): 語序
     'HV-PR-001-P.webp': '此角色在「日向翔陽」上出場時，此角色的任意數值 +1',
     'HV-PR-002-P.webp': '此角色在「影山飛雄」上出場時，此角色的任意數值 +1',
@@ -1452,6 +1454,13 @@ POSITION_ZH = {
 
 CATEGORY_ZH = {'CHARACTER':'角色','EVENT':'Event'}
 
+# 官方 API 的 category 標錯時，以卡圖為準修正（key 是 card_no）。
+# main() 一開始就套用，事件牌名清單、cards_data.js 都會用修正後的值。
+CATEGORY_FIXES = {
+    # HV-PR-101「忘れていたこの ちやほや感…!!」：卡圖印 EVENT、[=アタック] 時機、無數值，API 卻標 CHARACTER（2027-01 查）
+    'HV-PR-101': 'EVENT',
+}
+
 SCHOOL_KEYS = [
     ('烏野','烏野'),('音駒','音駒'),('稲荷崎','稲荷崎'),
     ('白鳥沢','白鳥沢'),('伊達工業','伊達工業'),('青葉城西','青葉城西'),
@@ -1724,6 +1733,9 @@ def _name_zh_value(jp, fallback):
 def main():
     with open(ALL_CARDS_JSON, 'r', encoding='utf-8') as f:
         raw = json.load(f)
+    for c in raw:
+        if c.get('card_no') in CATEGORY_FIXES:
+            c['category'] = CATEGORY_FIXES[c['card_no']]
 
     # 建立動態事件牌名清單（取自 all_cards.json 的 EVENT 卡 name 欄位）
     global _EVENT_NAMES

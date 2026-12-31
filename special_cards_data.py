@@ -128,6 +128,7 @@ SPECIAL_CARD_ENTRIES = [
     {"card_no": "HV-PR-051", "verdict": "excluded", "reason": "自保或雙方對等", "note": "照平常來就好，讓我去決勝負"},
     {"card_no": "HV-PR-052", "verdict": "excluded", "reason": "只讀對手狀態", "note": "想打倒若利君，就先過我這關～之類的啦～"},
     {"card_no": "HV-PR-063", "verdict": "excluded", "reason": "自保或雙方對等", "note": "Jump慶典最棒了！！"},
+    {"card_no": "HV-PR-099", "verdict": "excluded", "reason": "自保或雙方對等", "note": "五色工"},
     {"card_no": "HVBP-013", "verdict": "excluded", "reason": "綁人名", "note": "完全命中！！"},
     {"card_no": "HVBP2-012", "verdict": "excluded", "reason": "綁人名", "note": "完全命中！！（ドンピシャデッキ vol.2 改版文字）"},
 ]

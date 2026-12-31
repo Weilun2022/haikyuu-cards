@@ -1624,4 +1624,11 @@ NAME_ZH_ENTRIES = [
         "status": "medium",
         "note": "HV-PR-085 1 週年紀念事件卡；官方卡名在「!!」與「～」之間夾一個零寬空白（U+200B），jp 需原樣保留才查得到；2026-12-11 新增，直譯",
     },
+    {
+        "jp": "忘れていたこの ちやほや感…!!",
+        "zh": "我都忘了這種被捧著的感覺……！！",
+        "kind": "quote",
+        "status": "medium",
+        "note": "HV-PR-101 白鳥沢/疑似ユース事件卡（五色工，プロモパック Vol.4）；官方 API 標 CHARACTER、卡圖印 EVENT，已由 build_data.py 的 CATEGORY_FIXES 改為 EVENT；2027-01-01 新增，意譯，未對照卡面審定",
+    },
 ]
